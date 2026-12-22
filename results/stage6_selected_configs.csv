@@ -1,0 +1,19 @@
+feature_set,family,representation,k,params,val_roc_auc
+A,HistGB,-,0,"{'learning_rate': 0.03, 'max_depth': 2, 'max_iter': 100}",0.7526612084130415
+A,LogReg,-,0,{'C': 0.01},0.753236226204056
+A,RandomForest,-,0,"{'max_depth': 4, 'min_samples_leaf': 100}",0.7527587630917454
+B,HistGB,binary,30,"{'learning_rate': 0.03, 'max_depth': None, 'max_iter': 100}",0.6786685275106044
+B,LogReg,logrev,30,{'C': 0.1},0.5952026400237903
+B,RandomForest,binary,30,"{'max_depth': None, 'min_samples_leaf': 20}",0.6919769737669459
+C,HistGB,binary,30,"{'learning_rate': 0.03, 'max_depth': 2, 'max_iter': 300}",0.7553229254049767
+C,LogReg,binary,10,{'C': 0.01},0.7572706438645782
+C,RandomForest,binary,30,"{'max_depth': None, 'min_samples_leaf': 20}",0.7582127169135215
+C_raw,HistGB,binary,30,"{'learning_rate': 0.03, 'max_depth': 3, 'max_iter': 300}",0.7550557365479957
+C_raw,LogReg,binary,10,{'C': 0.01},0.7561200534692107
+C_raw,RandomForest,binary,30,"{'max_depth': None, 'min_samples_leaf': 20}",0.7574611297774976
+A+extras,HistGB,-,0,"{'learning_rate': 0.03, 'max_depth': 2, 'max_iter': 300}",0.7686327586946647
+A+extras,LogReg,-,0,{'C': 10},0.7662305094074149
+A+extras,RandomForest,-,0,"{'max_depth': 8, 'min_samples_leaf': 100}",0.7653538118635366
+C+extras,HistGB,binary,30,"{'learning_rate': 0.1, 'max_depth': 2, 'max_iter': 100}",0.77349051934967
+C+extras,LogReg,binary,10,{'C': 10},0.7699352754759188
+C+extras,RandomForest,binary,30,"{'max_depth': None, 'min_samples_leaf': 20}",0.7696458478509489

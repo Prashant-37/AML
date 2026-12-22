@@ -1,0 +1,15 @@
+# Python 3.10.7. Versions pinned from the project venv (pip freeze, 2026-12-04).
+# Analysis
+pandas==2.3.3
+numpy==2.2.6
+scipy==1.15.3
+scikit-learn==1.7.2
+matplotlib==3.10.9
+seaborn==0.13.2
+pyarrow==25.0.1        # Parquet files
+openpyxl==3.1.5        # reading the original .xlsx
+Jinja2==3.1.6          # pandas DataFrame.style
+# Running the notebooks
+ipykernel==7.3.0
+nbconvert==7.17.2
+nbformat==5.11.1

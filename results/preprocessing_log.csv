@@ -1,0 +1,9 @@
+Table,Step,RowsBefore,RowsAfter,RowsRemoved
+all,Drop exact duplicate rows (D2),1067371,1033036,34335
+purchases,Keep normal invoices (drop 'C' cancellations and 'A' bad debt) (D1),1033036,1013926,19110
+purchases,Keep Quantity > 0 and Price > 0 (D1),1013926,1007912,6014
+purchases,Keep known Customer ID (D7),1007912,779425,228487
+purchases,Drop non-product stock codes (D3),779425,776596,2829
+returns,Keep 'C' invoices with Quantity < 0,1033036,19103,1013933
+returns,"Keep known Customer ID and Price > 0 (D1, D7)",19103,18390,713
+returns,Drop non-product stock codes (D3),18390,17587,803
