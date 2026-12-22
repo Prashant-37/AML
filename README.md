@@ -1,7 +1,5 @@
 # Do NMF product-preference features improve customer repurchase prediction beyond RFM?
 
-Individual project for *Advanced Machine Learning* (MSc Data Sciences & Business Analytics, ESSEC & CentraleSupélec).
-
 **Question.** Does adding latent customer-product preference features learned with Non-Negative Matrix Factorization (NMF) improve 90-day customer repurchase prediction compared with Recency, Frequency and Monetary (RFM) features alone?
 
 **Answer.** No reliable improvement. RFM alone reaches a test ROC-AUC of about 0.75. Adding NMF shares changes it by −0.003 to +0.002 (paired bootstrap), and none of the three model families passes the decision rule fixed in advance. The final model is **RFM + Logistic Regression**.
