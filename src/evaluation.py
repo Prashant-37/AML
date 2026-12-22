@@ -9,12 +9,22 @@ Conventions (decided 2026-11-27):
   - Main metric ROC-AUC (tuning on val + choosing the winner); PR-AUC co-main.
   - Threshold-based metrics use a fixed threshold of 0.5.
   - Final models are trained on the train split only.
+
+Uncertainty (corrected 2026-12-22):
+  - Within ONE snapshot every customer appears once, so rows are independent
+    customers and the bootstrap resamples rows.
+  - POOLED over several snapshots, the same customer appears up to 4 times (test:
+    10,914 rows from 3,265 customers). Those rows are correlated, so the pooled
+    bootstrap resamples CUSTOMERS (a cluster bootstrap): a drawn customer brings
+    all of their rows, and a customer drawn twice brings them twice.
+  - Paired comparisons use the same resampled rows for both models.
 """
 
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 from sklearn.metrics import (
     accuracy_score,
     average_precision_score,
@@ -29,6 +39,7 @@ from sklearn.metrics import (
 
 SEED = 42
 TARGET = "Repurchased90Days"
+CLUSTER = "Customer ID"   # sampling unit of the pooled (cluster) bootstrap
 RFM_FEATURES = ["Recency", "Frequency", "Monetary"]  # Model A, exactly these three
 EXTRA_FEATURES = ["GrossMonetary", "ReturnedValue", "AvgOrderValue",
                   "UniqueProducts", "TenureDays"]     # separate experiments only
@@ -94,25 +105,54 @@ def bootstrap_ci(y, p, metric, n=1000, seed=SEED, alpha=0.05):
     y = np.asarray(y)
     p = np.asarray(p)
     rng = np.random.default_rng(seed)
-    stats = []
+    stats_ = []
     for _ in range(n):
         idx = rng.integers(0, len(y), len(y))
         if y[idx].min() == y[idx].max():  # only one class -> AUC undefined
             continue
-        stats.append(metric(y[idx], p[idx]))
-    lo, hi = np.quantile(stats, [alpha / 2, 1 - alpha / 2])
+        stats_.append(metric(y[idx], p[idx]))
+    lo, hi = np.quantile(stats_, [alpha / 2, 1 - alpha / 2])
     return lo, hi
 
 
-def metrics_by_snapshot(df, p, threshold=0.5, n_boot=1000, seed=SEED):
+def make_cluster_sampler(clusters, rng):
+    """Return a function that draws one customer-level (cluster) bootstrap sample.
+
+    clusters: one cluster label per row (here the Customer ID).
+    Each call draws G customers with replacement out of the G distinct customers
+    and returns the row indices of every drawn customer. A customer drawn twice
+    contributes all of their rows twice (sampling multiplicity is respected), so
+    the number of rows varies a little between replicates.
+    """
+    codes, uniques = pd.factorize(np.asarray(clusters))
+    n_clusters = len(uniques)
+    rows = np.arange(len(codes))
+
+    def draw():
+        counts = np.bincount(rng.integers(0, n_clusters, n_clusters), minlength=n_clusters)
+        return np.repeat(rows, counts[codes])
+
+    return draw
+
+
+def _check_one_row_per_customer(df, cluster_col):
+    """Per-snapshot bootstraps resample rows: valid only if each customer appears once."""
+    dup = df.duplicated(["SnapshotDate", cluster_col]).any()
+    assert not dup, "a customer appears twice in one snapshot: row bootstrap invalid"
+
+
+def metrics_by_snapshot(df, p, threshold=0.5, n_boot=1000, seed=SEED, cluster_col=CLUSTER):
     """One metrics row per SnapshotDate in df, plus a 'pooled' row.
 
-    df must contain SnapshotDate and TARGET; p is aligned with df's rows.
-    ROC-AUC and PR-AUC get bootstrap 95% CIs. For the pooled row the bootstrap
-    is stratified by snapshot (resampling inside each snapshot), because the
-    same customer can appear in several snapshots.
+    df must contain SnapshotDate, TARGET and cluster_col; p is aligned with df's rows.
+    ROC-AUC and PR-AUC get bootstrap 95% CIs:
+      - per snapshot: rows (= distinct customers) are resampled;
+      - pooled: customers are resampled (cluster bootstrap), because the same
+        customer appears in several snapshots and their rows are correlated.
+    Point estimates do not depend on the bootstrap.
     """
     p = np.asarray(p)
+    _check_one_row_per_customer(df, cluster_col)
     rows = []
     for snap, idx in df.groupby("SnapshotDate").indices.items():
         y_s, p_s = df[TARGET].values[idx], p[idx]
@@ -124,12 +164,13 @@ def metrics_by_snapshot(df, p, threshold=0.5, n_boot=1000, seed=SEED):
 
     y_all = df[TARGET].values
     r = {"SnapshotDate": "pooled", **classification_metrics(y_all, p, threshold)}
-    r.update(_stratified_bootstrap(df, p, n_boot, seed))
+    r.update(_cluster_bootstrap(df, p, n_boot, seed, cluster_col))
     rows.append(r)
     return pd.DataFrame(rows)
 
 
-def paired_bootstrap_delta(df, p_a, p_b, metric, n_boot=1000, seed=SEED, alpha=0.05):
+def paired_bootstrap_delta(df, p_a, p_b, metric, n_boot=1000, seed=SEED, alpha=0.05,
+                           cluster_col=CLUSTER):
     """Paired bootstrap of delta = metric(y, p_b) - metric(y, p_a) on the SAME rows.
 
     Used for the A vs C comparison (Stage 6). In every replicate the same
@@ -137,17 +178,31 @@ def paired_bootstrap_delta(df, p_a, p_b, metric, n_boot=1000, seed=SEED, alpha=0
     both models cancels out. That makes it much more sensitive than comparing
     two separate confidence intervals.
 
-    Returns one row per SnapshotDate (resampling the customers of that
-    snapshot) plus a 'pooled' row (resampling within each snapshot, because a
-    customer can appear in several snapshots), with columns:
-      delta, delta_lo, delta_hi (percentile CI), p_value (two-sided).
-    The p-value is 2 * min(share of replicates with delta <= 0, share >= 0),
-    with a +1 correction so it is never exactly 0 (smallest ~ 2/(n_boot+1)).
+    Returns one row per SnapshotDate (resampling the customers of that snapshot,
+    one row each) plus a 'pooled' row (cluster bootstrap: resampling customers,
+    each bringing all of their snapshot rows), with columns:
+      delta      point estimate on the original rows;
+      delta_lo, delta_hi   percentile 95% CI;
+      delta_se   bootstrap standard error (sd of the replicate deltas);
+      p_value    two-sided bootstrap p-value (main one, see below);
+      p_value_wald   two-sided normal-approximation p-value, 2*(1 - Phi(|delta|/se)),
+                 reported only as a robustness check.
+
+    p_value inverts the percentile interval: it is the smallest alpha for which
+    the (1 - alpha) percentile CI excludes 0, i.e.
+        2 * min(share of replicates with delta <= 0, share with delta >= 0),
+    with a +1 correction in numerator and denominator so it is never exactly 0
+    (smallest possible value 2 / (n_boot + 1), about 0.002 for 1,000 replicates).
+    It is therefore consistent with the reported CI (p < alpha roughly when the CI
+    excludes 0) and needs no normality assumption. It assumes the bootstrap
+    distribution of delta is roughly symmetric around the estimate, which the
+    Wald column lets us check.
     For ROC-AUC / PR-AUC a positive delta means b is better; for Brier
     (lower = better) a negative delta means b is better.
     """
     y = df[TARGET].values
     p_a, p_b = np.asarray(p_a), np.asarray(p_b)
+    _check_one_row_per_customer(df, cluster_col)
     groups = df.groupby("SnapshotDate").indices
     rng = np.random.default_rng(seed)
 
@@ -164,17 +219,18 @@ def paired_bootstrap_delta(df, p_a, p_b, metric, n_boot=1000, seed=SEED, alpha=0
         m = len(deltas)
         p_le = ((deltas <= 0).sum() + 1) / (m + 1)
         p_ge = ((deltas >= 0).sum() + 1) / (m + 1)
+        se = deltas.std(ddof=1)
         return {"SnapshotDate": label, "delta": point, "delta_lo": lo, "delta_hi": hi,
-                "p_value": min(1.0, 2 * min(p_le, p_ge))}
+                "p_value": min(1.0, 2 * min(p_le, p_ge)), "delta_se": se,
+                "p_value_wald": 2 * stats.norm.sf(abs(point) / se) if se > 0 else np.nan}
 
     rows = []
     for snap, g in groups.items():
         rows.append(summarise(str(pd.Timestamp(snap).date()), g,
                               lambda g=g: g[rng.integers(0, len(g), len(g))]))
-    all_idx = np.concatenate(list(groups.values()))
-    glist = list(groups.values())
-    rows.append(summarise("pooled", all_idx,
-                          lambda: np.concatenate([g[rng.integers(0, len(g), len(g))] for g in glist])))
+    # Pooled: all rows, customer-level cluster bootstrap (same rows for both models)
+    all_idx = np.arange(len(df))
+    rows.append(summarise("pooled", all_idx, make_cluster_sampler(df[cluster_col].values, rng)))
     return pd.DataFrame(rows)
 
 
@@ -195,14 +251,54 @@ def holm(pvals):
     return adj
 
 
-def _stratified_bootstrap(df, p, n_boot, seed, alpha=0.05):
-    """Pooled ROC-AUC / PR-AUC CI, resampling within each snapshot."""
+def cluster_wald_equal_means(values, groups, clusters):
+    """Cluster-robust Wald test that the mean of `values` is the same in every group.
+
+    Used for RQ3 (values = 0/1 repurchase -> group repurchase rates; or
+    values = observed - predicted -> RFM-adjusted gaps). Rows of the same
+    customer (cluster) may be correlated, so a chi-square test that treats rows
+    as independent is too optimistic.
+
+    Method: regress values on one dummy per group (no intercept), so the
+    coefficients are the group means. Their covariance is the cluster-robust
+    "sandwich" estimate with the usual small-sample factor (CR1):
+        V = G/(G-1) * (n-1)/(n-K) * B M B,  B = diag(1/n_k),  M = sum_c s_c s_c',
+    where s_c[k] = sum of residuals of cluster c in group k. H0: all K means are
+    equal, tested with the K-1 contrasts (mean_k - mean_1). The Wald statistic
+    W is compared with F(K-1, G-1) after dividing by K-1 (conservative for
+    many clusters, close to chi2(K-1)/(K-1)).
+
+    Returns a dict with means, cluster-robust se, W, df1, df2, F, p_value.
+    """
+    values = np.asarray(values, dtype=float)
+    g_codes, g_labels = pd.factorize(np.asarray(groups), sort=True)
+    c_codes, c_labels = pd.factorize(np.asarray(clusters))
+    n, K, G = len(values), len(g_labels), len(c_labels)
+    n_k = np.bincount(g_codes, minlength=K).astype(float)
+    means = np.bincount(g_codes, weights=values, minlength=K) / n_k
+    resid = values - means[g_codes]
+    S = np.zeros((G, K))
+    np.add.at(S, (c_codes, g_codes), resid)        # cluster score per group
+    B = np.diag(1.0 / n_k)
+    V = (G / (G - 1)) * ((n - 1) / (n - K)) * B @ (S.T @ S) @ B
+    R = np.hstack([-np.ones((K - 1, 1)), np.eye(K - 1)])
+    d = R @ means
+    W = float(d @ np.linalg.solve(R @ V @ R.T, d))
+    df1, df2 = K - 1, G - 1
+    F = W / df1
+    return {"groups": list(g_labels), "means": means, "se": np.sqrt(np.diag(V)),
+            "W": W, "df1": df1, "df2": df2, "F": F, "p_value": stats.f.sf(F, df1, df2),
+            "n_rows": n, "n_clusters": G}
+
+
+def _cluster_bootstrap(df, p, n_boot, seed, cluster_col=CLUSTER, alpha=0.05):
+    """Pooled ROC-AUC / PR-AUC CI, resampling customers (cluster bootstrap)."""
     rng = np.random.default_rng(seed)
     y = df[TARGET].values
-    groups = list(df.groupby("SnapshotDate").indices.values())
+    draw = make_cluster_sampler(df[cluster_col].values, rng)
     aucs, aps = [], []
     for _ in range(n_boot):
-        idx = np.concatenate([g[rng.integers(0, len(g), len(g))] for g in groups])
+        idx = draw()
         aucs.append(roc_auc_score(y[idx], p[idx]))
         aps.append(average_precision_score(y[idx], p[idx]))
     q = [alpha / 2, 1 - alpha / 2]

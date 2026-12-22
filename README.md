@@ -2,7 +2,13 @@
 
 **Question.** Does adding latent customer-product preference features learned with Non-Negative Matrix Factorization (NMF) improve 90-day customer repurchase prediction compared with Recency, Frequency and Monetary (RFM) features alone?
 
-**Answer.** No reliable improvement. RFM alone reaches a test ROC-AUC of about 0.75. Adding NMF shares changes it by −0.003 to +0.002 (paired bootstrap), and none of the three model families passes the decision rule fixed in advance. The final model is **RFM + Logistic Regression**.
+**Answer.** Under the protocol used here, NMF features did not give a consistent, reliable improvement over RFM.
+- RFM alone reaches a test ROC-AUC of about 0.75 (Logistic Regression 0.746, 95% CI [0.732, 0.760]).
+- Adding NMF shares changes it by −0.0027 to +0.0024 depending on the model family. Every paired 95% CI includes 0 (Logistic Regression: +0.0024 [−0.0002, +0.0051], Holm-adjusted p = 0.26), so no family passes the decision rule fixed in advance.
+- This is a lack of evidence for a gain, not proof that the models are equivalent: the CIs still allow effects of a few thousandths of ROC-AUC.
+- On their own, the NMF features do carry some signal (test ROC-AUC 0.58–0.64), but most of it overlaps with RFM.
+
+The final model is **RFM + Logistic Regression**. It was chosen because it has the best *validation* ROC-AUC (by only 0.0004) and because it is the simplest, not because it is best on test: on test, Random Forest is slightly but detectably higher (+0.0035 [+0.0014, +0.0056]).
 
 ## Setup
 
@@ -36,8 +42,10 @@ The notebooks use the `online-retail-venv` kernel. To run one headless:
 
 Shared code is in `src/`:
 - `preprocessing.py`: loading and cleaning rules.
-- `evaluation.py`: splits, metrics, bootstrap CIs, paired bootstrap, Holm correction.
+- `evaluation.py`: splits, metrics, bootstrap CIs (per snapshot and customer-level cluster bootstrap when pooled), paired bootstrap, Holm correction, cluster-robust Wald test.
 - `modeling.py`: model builders, grids, validation tuning.
+
+`tests/validate_evaluation.py` checks the inference code: the cluster bootstrap, exact reproduction of the saved results from the saved predictions, and a small simulation of coverage and test size with correlated customers. Run it from the project root with `.venv\Scripts\python.exe tests\validate_evaluation.py` (about 1 minute).
 
 ## Methodology in brief
 
@@ -46,6 +54,20 @@ Shared code is in `src/`:
   - Chronological train (Jun–Nov 2010) → val (Feb–Mar 2011) → test (Jun–Sep 2011) split, with purged snapshots so that no 90-day label window crosses into the next split.
   - The NMF product filter and `H` are fitted on training rows only, and val/test customers are projected onto the fixed `H`.
 - **Fair comparison.** Same models, grids, seeds (42) and splits for every feature set. Tuning is done by validation ROC-AUC only, and test is scored once. A vs C is compared with a paired bootstrap on the same test rows, with Holm correction across the three families.
+- **Uncertainty with repeated customers.** The 10,914 test rows come from only 3,265 customers, most of whom appear in all four test snapshots. Pooled confidence intervals and paired tests therefore use a **customer-level cluster bootstrap**: each resample draws customers with replacement and keeps all of their rows. Within a single snapshot each customer appears once, so rows are resampled there.
+  - Bootstrap p-values invert the percentile interval. A normal-approximation p-value is reported as a check.
+  - Group comparisons (repurchase rate by dominant NMF factor) use cluster-bootstrap CIs and a cluster-robust Wald test instead of a χ² test that would treat rows as independent.
+- **Interpretation.** Results describe associations in observational data. The NMF factors are interpretable but not uniformly stable across random seeds, especially for larger numbers of factors. Normalised factor shares reduce, but do not remove, purchase-volume information.
+
+## Limitations
+
+- **Repeated customers and overlapping windows.** Within each split, customers recur month after month with overlapping 180-day history and 90-day label windows. Inference accounts for this (clustering by customer), but models are trained as if rows were independent.
+- **Shared temporal shocks.** Clustering by customer handles dependence within a customer, but not shocks shared by all customers in the same month (season, economic conditions, catalogue changes). These cannot be estimated from four test months, so the confidence intervals may still understate uncertainty about other periods. The customer-level intervals are wider than row-level ones; that is a more honest statement of uncertainty, not evidence for the null hypothesis or for equivalence.
+- **Few evaluation periods.** 2 validation and 4 test monthly snapshots. Results may not carry over to other seasons.
+- **Exploratory look at the test period.** The initial EDA checked feasibility on a single 1 June 2011 snapshot (eligible customers, repurchase rate, sparsity), which later became the first test snapshot. Nothing was fitted, tuned or selected on it, so this is not training leakage, but the test period's base rate was seen while the design was chosen.
+- **Product catalogue drift.** The NMF product list was frozen on 2010 data and covers only 73–82% of test customer-product pairs. 97 test rows have no known product.
+- **Selection optimism.** The combined model searched 10 NMF configurations on top of the model grid; small validation gains (+0.003 to +0.005) did not carry over to test.
+- **Exploratory secondary analyses.** PR-AUC/Brier deltas, side experiments, coverage subgroups and per-factor comparisons are not corrected for multiple comparisons and should be read as exploratory.
 
 ## Repository map
 
@@ -53,5 +75,6 @@ Shared code is in `src/`:
 data/        original xlsx + derived Parquet files
 notebooks/   01–07, run in order
 src/         shared Python modules
+tests/       validation of the statistical inference code
 results/     CSV/Parquet outputs of each stage
 ```
